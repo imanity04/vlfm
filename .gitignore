@@ -186,3 +186,9 @@ habitat-lab/
 GroundingDINO/
 __pycache__/
 *.pyc
+
+video_dir/
+tb/
+outputs/
+data/
+traced_model.pt
