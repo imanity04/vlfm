@@ -390,6 +390,10 @@ class VLFMConfig:
     coco_threshold: float = 0.8
     non_coco_threshold: float = 0.4
     agent_radius: float = 0.18
+    use_distance_penalty: bool = False
+    semantic_weight: float = 1.0
+    distance_weight: float = 0.05
+    distance_penalty_mode: str = "linear"
 
     @classmethod  # type: ignore
     @property

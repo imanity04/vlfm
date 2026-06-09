@@ -21,6 +21,9 @@ habitat:
   environment:
     iterator_options:
       max_scene_repeat_steps: 50000
+      shuffle: False
+      cycle: False
+      group_by_scene: False
   task:
     success_reward: 2.5
     slack_reward: -1e-3
@@ -36,8 +39,8 @@ habitat_baselines:
 
   torch_gpu_id: 0
   tensorboard_dir: "tb"
-  video_dir: "video_dir"
-  test_episode_count: 2
+  video_dir: "video_dir/${now:%Y-%m-%d_%H-%M-%S}"
+  test_episode_count: 10
   checkpoint_folder: "data/new_checkpoints"
   trainer_name: "vlfm"
   num_updates: 270000
@@ -50,11 +53,16 @@ habitat_baselines:
   eval:
     split: "val"
     video_option: ["disk"]
+    use_ckpt_config: False
 
   rl:
 
     policy:
       name: "HabitatITMPolicyV2"
+      use_distance_penalty: True
+      semantic_weight: 1.0
+      distance_weight: 0.05
+      distance_penalty_mode: "linear"
 
     ppo:
       # ppo params

@@ -41,12 +41,22 @@ class BaseITMPolicy(BaseObjectNavPolicy):
         text_prompt: str,
         use_max_confidence: bool = True,
         sync_explored_areas: bool = False,
+        use_distance_penalty: bool = False,
+        semantic_weight: float = 1.0,
+        distance_weight: float = 0.05,
+        distance_penalty_mode: str = "linear",
         *args: Any,
         **kwargs: Any,
     ):
         super().__init__(*args, **kwargs)
+        if distance_penalty_mode != "linear":
+            raise ValueError(f"Unsupported distance_penalty_mode: {distance_penalty_mode}")
         self._itm = BLIP2ITMClient(port=int(os.environ.get("BLIP2ITM_PORT", "12182")))
         self._text_prompt = text_prompt
+        self._use_distance_penalty = use_distance_penalty
+        self._semantic_weight = semantic_weight
+        self._distance_weight = distance_weight
+        self._distance_penalty_mode = distance_penalty_mode
         self._value_map: ValueMap = ValueMap(
             value_channels=len(text_prompt.split(PROMPT_SEPARATOR)),
             use_max_confidence=use_max_confidence,
@@ -137,7 +147,7 @@ class BaseITMPolicy(BaseObjectNavPolicy):
         if best_frontier_idx is None:
             print("All frontiers are cyclic. Just choosing the closest one.")
             os.environ["DEBUG_INFO"] += "All frontiers are cyclic. "
-            best_frontier_idx = max(
+            best_frontier_idx = min(
                 range(len(frontiers)),
                 key=lambda i: np.linalg.norm(frontiers[i] - robot_xy),
             )
@@ -215,6 +225,22 @@ class BaseITMPolicy(BaseObjectNavPolicy):
     ) -> Tuple[np.ndarray, List[float]]:
         raise NotImplementedError
 
+    def _apply_distance_penalty(
+        self, frontiers: np.ndarray, values: List[float]
+    ) -> Tuple[np.ndarray, List[float]]:
+        if not self._use_distance_penalty:
+            return frontiers, values
+
+        robot_xy = self._observations_cache["robot_xy"]
+        scores = [
+            self._semantic_weight * value - self._distance_weight * float(np.linalg.norm(frontier - robot_xy))
+            for frontier, value in zip(frontiers, values)
+        ]
+        sorted_inds = np.argsort([-score for score in scores])  # 获得排列好的index
+        sorted_frontiers = np.array([frontiers[i] for i in sorted_inds])
+        sorted_scores = [scores[i] for i in sorted_inds]
+        return sorted_frontiers, sorted_scores
+
 
 class ITMPolicy(BaseITMPolicy):
     def __init__(self, *args: Any, **kwargs: Any) -> None:
@@ -264,7 +290,7 @@ class ITMPolicyV2(BaseITMPolicy):
         self, observations: "TensorDict", frontiers: np.ndarray
     ) -> Tuple[np.ndarray, List[float]]:
         sorted_frontiers, sorted_values = self._value_map.sort_waypoints(frontiers, 0.5)
-        return sorted_frontiers, sorted_values
+        return self._apply_distance_penalty(sorted_frontiers, sorted_values)
 
 
 class ITMPolicyV3(ITMPolicyV2):
