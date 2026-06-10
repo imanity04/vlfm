@@ -1,5 +1,6 @@
 # Copyright (c) 2023 Boston Dynamics AI Institute LLC. All rights reserved.
 
+import heapq
 from typing import Any, Union
 
 import cv2
@@ -167,6 +168,94 @@ class ObstacleMap(BaseMap):
             self._area_thresh_in_pixels,
         )
         return frontiers
+
+    def get_path_distances(
+        self,
+        start_xy: np.ndarray,
+        goal_xys: np.ndarray,
+        max_search_distance: float = 15.0,
+        max_expansions: int = 20000,
+    ) -> np.ndarray:
+        """返回所有frontier到robot_xy的实际距离"""
+        if len(goal_xys) == 0:
+            return np.array([], dtype=np.float32)
+
+        navex_map = self._navigable_map.astype(bool) & self.explored_area.astype(bool)
+        if not np.any(navex_map):
+            return np.full(len(goal_xys), np.inf, dtype=np.float32)
+
+        max_search_pixel = (
+            max_search_distance * self.pixels_per_meter
+            if max_search_distance > 0
+            else np.inf
+        )
+
+        start_px = self._xy_to_px(start_xy.reshape(1, 2))[0]
+        goal_pxs = self._xy_to_px(goal_xys)
+        height, width = navex_map.shape
+
+        def in_bounds(x, y):
+            return 0 <= x < width and 0 <= y < height
+
+        start_x, start_y = int(start_px[0]), int(start_px[1])
+        if not in_bounds(start_x, start_y):
+            return np.full(len(goal_xys), np.inf, dtype=np.float32)
+
+        navex_map[start_y, start_x] = True
+        neighbors = (
+            (-1, 0, 1.0),
+            (1, 0, 1.0),
+            (0, -1, 1.0),
+            (0, 1, 1.0),
+            (-1, -1, np.sqrt(2)),
+            (-1, 1, np.sqrt(2)),
+            (1, -1, np.sqrt(2)),
+            (1, 1, np.sqrt(2)),
+        )
+
+        def astar(goal_x, goal_y):
+            if not in_bounds(goal_x, goal_y) or not navex_map[goal_y, goal_x]:
+                return np.inf
+
+            lower_bound = np.hypot(goal_y - start_y, goal_x - start_x)
+            if lower_bound > max_search_pixel:
+                return np.inf
+
+            best_cost = {(start_y, start_x): 0.0}
+            heap = [(lower_bound, 0.0, start_y, start_x)]
+            expansions = 0
+
+            while heap:
+                _, curr_cost, y, x = heapq.heappop(heap)
+                expansions += 1
+                if expansions > max_expansions:
+                    return np.inf
+                if curr_cost > max_search_pixel:
+                    return np.inf
+                if curr_cost > best_cost.get((y, x), np.inf):
+                    continue
+                if y == goal_y and x == goal_x:
+                    return curr_cost / self.pixels_per_meter
+
+                for dy, dx, move_cost in neighbors:
+                    ny = y + dy
+                    nx = x + dx
+                    if not in_bounds(nx, ny) or not navex_map[ny, nx]:
+                        continue
+                    new_cost = curr_cost + move_cost
+                    if new_cost > max_search_pixel or new_cost >= best_cost.get((ny, nx), np.inf):
+                        continue
+                    best_cost[(ny, nx)] = new_cost
+                    heuristic = np.hypot(goal_y - ny, goal_x - nx)
+                    heapq.heappush(heap, (new_cost + heuristic, new_cost, ny, nx))
+
+            return np.inf
+
+        distances = np.full(len(goal_xys), np.inf, dtype=np.float32)
+        for idx, goal_px in enumerate(goal_pxs):
+            distances[idx] = astar(int(goal_px[0]), int(goal_px[1]))
+
+        return distances
 
     def visualize(self) -> np.ndarray:
         """Visualizes the map."""

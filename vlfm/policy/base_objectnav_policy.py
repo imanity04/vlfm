@@ -393,7 +393,11 @@ class VLFMConfig:
     use_distance_penalty: bool = False
     semantic_weight: float = 1.0
     distance_weight: float = 0.05
-    distance_penalty_mode: str = "linear"
+    normalize_frontier_scores: bool = False
+    distance_normalization_scale: float = 5.0
+    distance_penalty_mode: str = "path"
+    path_distance_max_m: float = 15.0
+    path_distance_max_expansions: int = 20000
 
     @classmethod  # type: ignore
     @property

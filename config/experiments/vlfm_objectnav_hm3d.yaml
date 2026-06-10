@@ -61,8 +61,12 @@ habitat_baselines:
       name: "HabitatITMPolicyV2"
       use_distance_penalty: True
       semantic_weight: 1.0
-      distance_weight: 0.05
-      distance_penalty_mode: "linear"
+      distance_weight: 0.30
+      normalize_frontier_scores: True
+      distance_normalization_scale: 10.0
+      distance_penalty_mode: "path"
+      path_distance_max_m: 15.0
+      path_distance_max_expansions: 20000
 
     ppo:
       # ppo params

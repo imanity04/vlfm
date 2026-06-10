@@ -44,19 +44,25 @@ class BaseITMPolicy(BaseObjectNavPolicy):
         use_distance_penalty: bool = False,
         semantic_weight: float = 1.0,
         distance_weight: float = 0.05,
-        distance_penalty_mode: str = "linear",
+        normalize_frontier_scores: bool = True,
+        distance_normalization_scale: float = 5.0,
+        distance_penalty_mode: str = "path",
+        path_distance_max_m: float = 15.0,
+        path_distance_max_expansions: int = 20000,
         *args: Any,
         **kwargs: Any,
     ):
         super().__init__(*args, **kwargs)
-        if distance_penalty_mode != "linear":
-            raise ValueError(f"Unsupported distance_penalty_mode: {distance_penalty_mode}")
         self._itm = BLIP2ITMClient(port=int(os.environ.get("BLIP2ITM_PORT", "12182")))
         self._text_prompt = text_prompt
         self._use_distance_penalty = use_distance_penalty
         self._semantic_weight = semantic_weight
         self._distance_weight = distance_weight
+        self._normalize_frontier_scores = normalize_frontier_scores
+        self._distance_normalization_scale = distance_normalization_scale
         self._distance_penalty_mode = distance_penalty_mode
+        self._path_distance_max_m = path_distance_max_m
+        self._path_distance_max_expansions = path_distance_max_expansions
         self._value_map: ValueMap = ValueMap(
             value_channels=len(text_prompt.split(PROMPT_SEPARATOR)),
             use_max_confidence=use_max_confidence,
@@ -99,7 +105,9 @@ class BaseITMPolicy(BaseObjectNavPolicy):
             Tuple[np.ndarray, float]: The best frontier and its value.
         """
         # The points and values will be sorted in descending order
+        self._sorted_semantic_values = None
         sorted_pts, sorted_values = self._sort_frontiers_by_value(observations, frontiers)
+        semantic_values = self._get_sorted_semantic_values(sorted_values) # 原语义value
         robot_xy = self._observations_cache["robot_xy"]
         best_frontier_idx = None
         top_two_values = tuple(sorted_values[:2])
@@ -125,7 +133,7 @@ class BaseITMPolicy(BaseObjectNavPolicy):
                     curr_index = closest_index
 
             if curr_index is not None:
-                curr_value = sorted_values[curr_index]
+                curr_value = semantic_values[curr_index]
                 if curr_value + 0.01 > self._last_value:
                     # The last point pursued is still in the list of frontiers and its
                     # value is not much worse than self._last_value
@@ -153,7 +161,7 @@ class BaseITMPolicy(BaseObjectNavPolicy):
             )
 
         best_frontier = sorted_pts[best_frontier_idx]
-        best_value = sorted_values[best_frontier_idx]
+        best_value = semantic_values[best_frontier_idx]
         self._acyclic_enforcer.add_state_action(robot_xy, best_frontier, top_two_values)
         self._last_value = best_value
         self._last_frontier = best_frontier
@@ -229,17 +237,64 @@ class BaseITMPolicy(BaseObjectNavPolicy):
         self, frontiers: np.ndarray, values: List[float]
     ) -> Tuple[np.ndarray, List[float]]:
         if not self._use_distance_penalty:
+            self._sorted_semantic_values = values
             return frontiers, values
 
-        robot_xy = self._observations_cache["robot_xy"]
-        scores = [
-            self._semantic_weight * value - self._distance_weight * float(np.linalg.norm(frontier - robot_xy))
-            for frontier, value in zip(frontiers, values)
-        ]
-        sorted_inds = np.argsort([-score for score in scores])  # 获得排列好的index
+        distances = self._get_frontier_distances(frontiers)
+        if np.all(~np.isfinite(distances)):
+            distances = self._get_euclidean_distances(frontiers)
+
+        if self._normalize_frontier_scores:
+            scores = self._get_normalized_frontier_scores(values, distances)
+        else:
+            scores = [
+                self._semantic_weight * value - self._distance_weight * distance
+                if np.isfinite(distance)
+                else float("-inf")
+                for value, distance in zip(values, distances)
+            ]
+
+        sorted_inds = np.argsort([-score for score in scores]) # 升序排序 因此取负再获得索引
         sorted_frontiers = np.array([frontiers[i] for i in sorted_inds])
         sorted_scores = [scores[i] for i in sorted_inds]
+        self._sorted_semantic_values = [values[i] for i in sorted_inds] # 原value
         return sorted_frontiers, sorted_scores
+
+    def _get_sorted_semantic_values(self, fallback_values):
+        semantic_values = getattr(self, "_sorted_semantic_values", None)
+        if semantic_values is None:
+            return fallback_values
+        if len(semantic_values) != len(fallback_values):
+            return fallback_values
+        return semantic_values
+
+    def _get_normalized_frontier_scores(self, values, distances) :
+        values_arr = np.array(values, dtype=np.float32)
+        scores = np.full(len(values_arr), float("-inf"), dtype=np.float32)
+        finite_mask = np.isfinite(distances)
+        if not np.any(finite_mask): # 如果距离全是inf，直接返回分数全-inf
+            return scores.tolist()
+
+        scale = max(self._distance_normalization_scale, 1e-6)
+        distance_norm = np.clip(distances[finite_mask] / scale, 0.0, 1.0)
+        scores[finite_mask] = self._semantic_weight * values_arr[finite_mask] - self._distance_weight * distance_norm
+        return scores.tolist()
+
+    def _get_frontier_distances(self, frontiers):
+        if self._distance_penalty_mode == "euclidean":
+            return self._get_euclidean_distances(frontiers)
+        if self._distance_penalty_mode == "path":
+            return self._obstacle_map.get_path_distances(
+                self._observations_cache["robot_xy"],
+                frontiers,
+                max_search_distance=self._path_distance_max_m,
+                max_expansions=self._path_distance_max_expansions,
+            )
+        raise ValueError(f"Unsupported distance_penalty_mode: {self._distance_penalty_mode}")
+
+    def _get_euclidean_distances(self, frontiers):
+        robot_xy = self._observations_cache["robot_xy"]
+        return np.array([np.linalg.norm(frontier - robot_xy) for frontier in frontiers], dtype=np.float32)
 
 
 class ITMPolicy(BaseITMPolicy):
